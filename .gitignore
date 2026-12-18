@@ -1,0 +1,31 @@
+# Compiled binaries & build artifacts
+build/
+dist/
+out/
+*.exe
+*.out
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.pdb
+
+# Temporary & runtime files
+*.tmp
+*.log
+temp.txt
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
