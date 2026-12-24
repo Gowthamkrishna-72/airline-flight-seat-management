@@ -86,7 +86,7 @@ static void testStringAndPathUtils() {
 }
 
 static void testFlightCrudAndSearch() {
-    const char *tmpFile = "build/test_flights_tmp.txt";
+    const char *tmpFile = "test_flights_tmp.txt";
     remove(tmpFile);
 
     FlightDatabase db;
@@ -125,7 +125,7 @@ static void testFlightCrudAndSearch() {
 }
 
 static void testSeatBookingAndPrefixSafety() {
-    const char *tmpSeats = "build/test_seats_tmp.txt";
+    const char *tmpSeats = "test_seats_tmp.txt";
     remove(tmpSeats);
 
     // Create AI420 first, then AI4 to verify #FLIGHT AI4 does NOT match #FLIGHT AI420

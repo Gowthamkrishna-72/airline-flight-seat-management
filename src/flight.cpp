@@ -12,8 +12,10 @@ static void safeCopy(char *dst, size_t dstSize, const char *src) {
         dst[0] = '\0';
         return;
     }
-    strncpy(dst, src, dstSize - 1);
-    dst[dstSize - 1] = '\0';
+    size_t len = strlen(src);
+    if (len >= dstSize) len = dstSize - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
 }
 
 static const char *statusColor(const char *status) {
