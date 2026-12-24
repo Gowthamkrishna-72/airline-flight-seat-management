@@ -2,6 +2,7 @@
 #define FLIGHT_H
 
 #include <stddef.h>
+#include <string>
 #include <vector>
 
 typedef struct {
@@ -16,6 +17,10 @@ typedef struct {
 
 typedef struct {
     std::vector<FLIGHT> flights;
+    // Lines that could not be parsed; written back unchanged on save
+    std::vector<std::string> rejectedLines;
+    bool readFailed = false; // file exists but was not fully read: never overwrite it
+    bool unsaved = false;    // the last save attempt failed
 } FlightDatabase;
 
 // Core Persistence & Query Operations (testable without stdin)

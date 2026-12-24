@@ -173,12 +173,65 @@ static void testExistingProjectDataReadOnly() {
     ASSERT_EQ(eco, 96);
 }
 
+static void writeText(const char *path, const char *text) {
+    FILE *fp = fopen(path, "wb");
+    if (fp) {
+        fputs(text, fp);
+        fclose(fp);
+    }
+}
+
+static void testBadLinesSurviveSave() {
+    const char *path = "test_bad_lines_tmp.txt";
+    writeText(path, "AI1,A,B,2026-01-01,10:00,A1,On Time\n"
+                    "BROKEN LINE\n"
+                    "TOOLONGFLIGHTID,A,B,2026-01-01,10:00,A1,On Time\n");
+    FlightDatabase db;
+    ASSERT_TRUE(loadFlights(db, path));
+    ASSERT_EQ((int)db.flights.size(), 1);
+    ASSERT_EQ((int)db.rejectedLines.size(), 2);
+    ASSERT_TRUE(saveFlights(db, path)); // overwrites an existing file
+
+    FlightDatabase again;
+    ASSERT_TRUE(loadFlights(again, path));
+    ASSERT_EQ((int)again.flights.size(), 1);
+    ASSERT_TRUE(again.rejectedLines == db.rejectedLines);
+    remove(path);
+
+    db.readFailed = true;
+    ASSERT_TRUE(!saveFlights(db, path));
+}
+
+static void testDamagedSeatFile() {
+    const char *path = "test_damaged_seats_tmp.txt";
+    SeatMap mine, other;
+    initSeats(mine, "NEW1");
+    bookSeatCode(mine, "A2");
+
+    // No newline after the last "#END"
+    writeText(path, "#FLIGHT OLD1\nA X _ _ _\n#END");
+    ASSERT_TRUE(saveSeats(mine, path));
+    ASSERT_TRUE(loadSeats(other, "NEW1", path));
+    ASSERT_TRUE(loadSeats(other, "OLD1", path));
+
+    // Missing "#END" must not leak into, or delete, the next flight
+    writeText(path, "#FLIGHT NEW1\nA _ _ _ _\n#FLIGHT OLD2\nA X _ _ _\n#END\n");
+    ASSERT_TRUE(loadSeats(other, "NEW1", path));
+    ASSERT_EQ(other.grid[0][0], '_');
+    ASSERT_TRUE(saveSeats(mine, path));
+    ASSERT_TRUE(loadSeats(other, "OLD2", path));
+    ASSERT_EQ(other.grid[0][0], 'X');
+    remove(path);
+}
+
 int main() {
     testValidation();
     testStringAndPathUtils();
     testFlightCrudAndSearch();
     testSeatBookingAndPrefixSafety();
     testExistingProjectDataReadOnly();
+    testBadLinesSurviveSave();
+    testDamagedSeatFile();
 
     printf("========================================\n");
     printf("Tests passed: %d / %d\n", g_testsPassed, g_testsRun);

@@ -2,6 +2,7 @@
 #include "utils.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,79 +32,96 @@ static const char *statusColor(const char *status) {
     return COL_RESET;
 }
 
+// Reads one whole line of any length, without the line ending.
+static bool readFileLine(FILE *fp, std::string &out) {
+    out.clear();
+    int c;
+    bool any = false;
+    while ((c = fgetc(fp)) != EOF) {
+        any = true;
+        if (c == '\n') break;
+        out += (char)c;
+    }
+    while (!out.empty() && out[out.size() - 1] == '\r') out.erase(out.size() - 1);
+    return any;
+}
+
+static bool parseFlightLine(const std::string &raw, FLIGHT &f) {
+    std::vector<char> line(raw.begin(), raw.end());
+    line.push_back('\0');
+
+    // The 7th field takes the rest of the line
+    char *fields[7] = {NULL};
+    char *cursor = &line[0];
+    for (int i = 0; i < 6; i++) {
+        char *comma = strchr(cursor, ',');
+        if (!comma) return false;
+        *comma = '\0';
+        fields[i] = cursor;
+        cursor = comma + 1;
+    }
+    fields[6] = cursor;
+
+    memset(&f, 0, sizeof(f));
+    char *dst[7] = {f.flightID, f.origin, f.destination, f.scheduledate,
+                    f.time, f.gate, f.status};
+    const size_t sizes[7] = {sizeof(f.flightID), sizeof(f.origin),
+                             sizeof(f.destination), sizeof(f.scheduledate),
+                             sizeof(f.time), sizeof(f.gate), sizeof(f.status)};
+    for (int i = 0; i < 7; i++) {
+        trimWhitespace(fields[i]);
+        if (strlen(fields[i]) >= sizes[i]) return false; // never truncate silently
+        safeCopy(dst[i], sizes[i], fields[i]);
+    }
+
+    toUpperStr(f.flightID);
+    toUpperStr(f.origin);
+    toUpperStr(f.destination);
+    toUpperStr(f.gate);
+    return true;
+}
+
 int loadFlights(FlightDatabase &db, const char *filepath) {
-    db.flights.clear();
+    db = FlightDatabase();
     if (!filepath || filepath[0] == '\0') {
         return 0;
     }
 
     FILE *fp = fopen(filepath, "r");
     if (fp == NULL) {
+        db.readFailed = (errno != ENOENT);
         return 0;
     }
 
-    char line[512];
+    std::string line;
     int lineNum = 0;
-    while (fgets(line, sizeof(line), fp) != NULL) {
+    while (readFileLine(fp, line)) {
         lineNum++;
-        size_t len = strlen(line);
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-            line[--len] = '\0';
-        }
-        if (len == 0) {
+        if (line.empty()) {
             continue;
-        }
-
-        // Parse 7 comma-separated fields safely
-        char *fields[7] = {NULL};
-        int count = 0;
-        char *cursor = line;
-        while (count < 6) {
-            char *comma = strchr(cursor, ',');
-            if (!comma) break;
-            *comma = '\0';
-            fields[count++] = cursor;
-            cursor = comma + 1;
-        }
-        if (count == 6) {
-            fields[6] = cursor;
-            count = 7;
-        }
-
-        if (count != 7) {
-            fprintf(stderr, COL_AMBER "Warning: Skipping malformed line %d in %s\n" COL_RESET,
-                    lineNum, filepath);
-            continue;
-        }
-
-        for (int i = 0; i < 7; i++) {
-            trimWhitespace(fields[i]);
         }
 
         FLIGHT f;
-        memset(&f, 0, sizeof(f));
-        safeCopy(f.flightID, sizeof(f.flightID), fields[0]);
-        safeCopy(f.origin, sizeof(f.origin), fields[1]);
-        safeCopy(f.destination, sizeof(f.destination), fields[2]);
-        safeCopy(f.scheduledate, sizeof(f.scheduledate), fields[3]);
-        safeCopy(f.time, sizeof(f.time), fields[4]);
-        safeCopy(f.gate, sizeof(f.gate), fields[5]);
-        safeCopy(f.status, sizeof(f.status), fields[6]);
-
-        toUpperStr(f.flightID);
-        toUpperStr(f.origin);
-        toUpperStr(f.destination);
-        toUpperStr(f.gate);
-
+        if (!parseFlightLine(line, f)) {
+            fprintf(stderr, COL_AMBER "Warning: Skipping malformed line %d in %s\n" COL_RESET,
+                    lineNum, filepath);
+            db.rejectedLines.push_back(line);
+            continue;
+        }
         db.flights.push_back(f);
     }
 
+    db.readFailed = ferror(fp) != 0;
     fclose(fp);
-    return 1;
+    return db.readFailed ? 0 : 1;
 }
 
 int saveFlights(const FlightDatabase &db, const char *filepath) {
     if (!filepath || filepath[0] == '\0') {
+        return 0;
+    }
+    if (db.readFailed) {
+        printf(COL_SOFTRED "ERROR: The flight file could not be read, so it will not be overwritten.\n" COL_RESET);
         return 0;
     }
 
@@ -138,18 +156,27 @@ int saveFlights(const FlightDatabase &db, const char *filepath) {
         }
     }
 
-    if (ferror(fp) || fclose(fp) != 0) {
+    for (size_t i = 0; i < db.rejectedLines.size(); i++) {
+        fprintf(fp, "%s\n", db.rejectedLines[i].c_str());
+    }
+
+    int writeFailed = ferror(fp);
+    if (fclose(fp) != 0 || writeFailed) {
         remove(tmpPath);
         printf(COL_SOFTRED "ERROR: Failed to flush flight data to disk.\n" COL_RESET);
         return 0;
     }
 
-    remove(filepath);
-    if (rename(tmpPath, filepath) != 0) {
+    if (!replaceFile(tmpPath, filepath)) {
         printf(COL_SOFTRED "ERROR: Could not finalize saved flight file.\n" COL_RESET);
         return 0;
     }
     return 1;
+}
+
+static int persist(FlightDatabase &db, const char *filepath) {
+    db.unsaved = !saveFlights(db, filepath);
+    return !db.unsaved;
 }
 
 int findFlightIndex(const FlightDatabase &db, const char *flightID) {
@@ -329,7 +356,7 @@ void addFlightInteractive(FlightDatabase &db, const char *filepath) {
         break;
     }
 
-    if (addFlightRecord(db, f) == 1 && saveFlights(db, filepath)) {
+    if (addFlightRecord(db, f) == 1 && persist(db, filepath)) {
         printf(COL_MINTGREEN "\nFlight %s added successfully!\n" COL_RESET, f.flightID);
     } else {
         printf(COL_SOFTRED "\nFailed to add flight.\n" COL_RESET);
@@ -414,7 +441,7 @@ void updateFlightInteractive(FlightDatabase &db, const char *filepath) {
         return;
     }
 
-    if (saveFlights(db, filepath)) {
+    if (persist(db, filepath)) {
         printf(COL_GREEN "Flight %s updated successfully.\n" COL_RESET, id);
     }
 }
@@ -450,7 +477,7 @@ void deleteFlightInteractive(FlightDatabase &db, const char *filepath) {
         return;
     }
 
-    if (deleteFlightRecord(db, id) && saveFlights(db, filepath)) {
+    if (deleteFlightRecord(db, id) && persist(db, filepath)) {
         printf(COL_GREEN "Flight %s deleted successfully.\n" COL_RESET, id);
     }
 }

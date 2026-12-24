@@ -252,6 +252,15 @@ int isValidStatus(const char *status) {
     return strchr(status, ',') == NULL;
 }
 
+int replaceFile(const char *tmpPath, const char *destPath) {
+#ifdef _WIN32
+    // rename() on Windows cannot overwrite an existing file
+    return MoveFileExA(tmpPath, destPath, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmpPath, destPath) == 0;
+#endif
+}
+
 void getDataFilePath(const char *filename, char *outPath, size_t outSize) {
     if (!filename || !outPath || outSize == 0) return;
 
