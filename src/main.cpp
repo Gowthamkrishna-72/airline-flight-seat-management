@@ -58,7 +58,10 @@ static void runFlightManagementMenu(FlightDatabase &db, const char *flightsPath)
                 pauseForUser();
                 break;
             case 9:
-                saveFlights(db, flightsPath);
+                // Every change is saved as it is made; only retry a failed save
+                if (db.unsaved) {
+                    db.unsaved = !saveFlights(db, flightsPath);
+                }
                 return;
             default:
                 printf(COL_RED "Invalid choice! Please select 1-9.\n" COL_RESET);
@@ -92,6 +95,7 @@ static void runSeatBookingMenu(const FlightDatabase &db, const char *seatsPath) 
         initSeats(map, fid);
     }
 
+    int saveFailures = 0;
     while (1) {
         printf("\n" COL_SKYBLUE "==== SEAT MENU (%s: %s -> %s) ====\n" COL_RESET,
                fid, db.flights[idx].origin, db.flights[idx].destination);
@@ -119,6 +123,11 @@ static void runSeatBookingMenu(const FlightDatabase &db, const char *seatsPath) 
             case 4:
                 if (saveSeats(map, seatsPath)) {
                     printf(COL_GREEN "Seat layout saved for Flight %s.\n" COL_RESET, fid);
+                } else if (++saveFailures < 2) {
+                    printf(COL_AMBER "Changes are NOT saved. Choose 4 again to retry.\n" COL_RESET);
+                    break;
+                } else {
+                    printf(COL_SOFTRED "Leaving without saving seat changes.\n" COL_RESET);
                 }
                 pauseForUser();
                 return;

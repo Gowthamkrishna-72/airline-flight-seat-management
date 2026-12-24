@@ -2,6 +2,7 @@
 #include "utils.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,8 +13,10 @@ static void safeCopy(char *dst, size_t dstSize, const char *src) {
         dst[0] = '\0';
         return;
     }
-    strncpy(dst, src, dstSize - 1);
-    dst[dstSize - 1] = '\0';
+    size_t len = strlen(src);
+    if (len >= dstSize) len = dstSize - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
 }
 
 static const char *statusColor(const char *status) {
@@ -29,79 +32,96 @@ static const char *statusColor(const char *status) {
     return COL_RESET;
 }
 
+// Reads one whole line of any length, without the line ending.
+static bool readFileLine(FILE *fp, std::string &out) {
+    out.clear();
+    int c;
+    bool any = false;
+    while ((c = fgetc(fp)) != EOF) {
+        any = true;
+        if (c == '\n') break;
+        out += (char)c;
+    }
+    while (!out.empty() && out[out.size() - 1] == '\r') out.erase(out.size() - 1);
+    return any;
+}
+
+static bool parseFlightLine(const std::string &raw, FLIGHT &f) {
+    std::vector<char> line(raw.begin(), raw.end());
+    line.push_back('\0');
+
+    // The 7th field takes the rest of the line
+    char *fields[7] = {NULL};
+    char *cursor = &line[0];
+    for (int i = 0; i < 6; i++) {
+        char *comma = strchr(cursor, ',');
+        if (!comma) return false;
+        *comma = '\0';
+        fields[i] = cursor;
+        cursor = comma + 1;
+    }
+    fields[6] = cursor;
+
+    memset(&f, 0, sizeof(f));
+    char *dst[7] = {f.flightID, f.origin, f.destination, f.scheduledate,
+                    f.time, f.gate, f.status};
+    const size_t sizes[7] = {sizeof(f.flightID), sizeof(f.origin),
+                             sizeof(f.destination), sizeof(f.scheduledate),
+                             sizeof(f.time), sizeof(f.gate), sizeof(f.status)};
+    for (int i = 0; i < 7; i++) {
+        trimWhitespace(fields[i]);
+        if (strlen(fields[i]) >= sizes[i]) return false; // never truncate silently
+        safeCopy(dst[i], sizes[i], fields[i]);
+    }
+
+    toUpperStr(f.flightID);
+    toUpperStr(f.origin);
+    toUpperStr(f.destination);
+    toUpperStr(f.gate);
+    return true;
+}
+
 int loadFlights(FlightDatabase &db, const char *filepath) {
-    db.flights.clear();
+    db = FlightDatabase();
     if (!filepath || filepath[0] == '\0') {
         return 0;
     }
 
     FILE *fp = fopen(filepath, "r");
     if (fp == NULL) {
+        db.readFailed = (errno != ENOENT);
         return 0;
     }
 
-    char line[512];
+    std::string line;
     int lineNum = 0;
-    while (fgets(line, sizeof(line), fp) != NULL) {
+    while (readFileLine(fp, line)) {
         lineNum++;
-        size_t len = strlen(line);
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-            line[--len] = '\0';
-        }
-        if (len == 0) {
+        if (line.empty()) {
             continue;
-        }
-
-        // Parse 7 comma-separated fields safely
-        char *fields[7] = {NULL};
-        int count = 0;
-        char *cursor = line;
-        while (count < 6) {
-            char *comma = strchr(cursor, ',');
-            if (!comma) break;
-            *comma = '\0';
-            fields[count++] = cursor;
-            cursor = comma + 1;
-        }
-        if (count == 6) {
-            fields[6] = cursor;
-            count = 7;
-        }
-
-        if (count != 7) {
-            fprintf(stderr, COL_AMBER "Warning: Skipping malformed line %d in %s\n" COL_RESET,
-                    lineNum, filepath);
-            continue;
-        }
-
-        for (int i = 0; i < 7; i++) {
-            trimWhitespace(fields[i]);
         }
 
         FLIGHT f;
-        memset(&f, 0, sizeof(f));
-        safeCopy(f.flightID, sizeof(f.flightID), fields[0]);
-        safeCopy(f.origin, sizeof(f.origin), fields[1]);
-        safeCopy(f.destination, sizeof(f.destination), fields[2]);
-        safeCopy(f.scheduledate, sizeof(f.scheduledate), fields[3]);
-        safeCopy(f.time, sizeof(f.time), fields[4]);
-        safeCopy(f.gate, sizeof(f.gate), fields[5]);
-        safeCopy(f.status, sizeof(f.status), fields[6]);
-
-        toUpperStr(f.flightID);
-        toUpperStr(f.origin);
-        toUpperStr(f.destination);
-        toUpperStr(f.gate);
-
+        if (!parseFlightLine(line, f)) {
+            fprintf(stderr, COL_AMBER "Warning: Skipping malformed line %d in %s\n" COL_RESET,
+                    lineNum, filepath);
+            db.rejectedLines.push_back(line);
+            continue;
+        }
         db.flights.push_back(f);
     }
 
+    db.readFailed = ferror(fp) != 0;
     fclose(fp);
-    return 1;
+    return db.readFailed ? 0 : 1;
 }
 
 int saveFlights(const FlightDatabase &db, const char *filepath) {
     if (!filepath || filepath[0] == '\0') {
+        return 0;
+    }
+    if (db.readFailed) {
+        printf(COL_SOFTRED "ERROR: The flight file could not be read, so it will not be overwritten.\n" COL_RESET);
         return 0;
     }
 
@@ -136,18 +156,27 @@ int saveFlights(const FlightDatabase &db, const char *filepath) {
         }
     }
 
-    if (ferror(fp) || fclose(fp) != 0) {
+    for (size_t i = 0; i < db.rejectedLines.size(); i++) {
+        fprintf(fp, "%s\n", db.rejectedLines[i].c_str());
+    }
+
+    int writeFailed = ferror(fp);
+    if (fclose(fp) != 0 || writeFailed) {
         remove(tmpPath);
         printf(COL_SOFTRED "ERROR: Failed to flush flight data to disk.\n" COL_RESET);
         return 0;
     }
 
-    remove(filepath);
-    if (rename(tmpPath, filepath) != 0) {
+    if (!replaceFile(tmpPath, filepath)) {
         printf(COL_SOFTRED "ERROR: Could not finalize saved flight file.\n" COL_RESET);
         return 0;
     }
     return 1;
+}
+
+static int persist(FlightDatabase &db, const char *filepath) {
+    db.unsaved = !saveFlights(db, filepath);
+    return !db.unsaved;
 }
 
 int findFlightIndex(const FlightDatabase &db, const char *flightID) {
@@ -178,7 +207,7 @@ int addFlightRecord(FlightDatabase &db, const FLIGHT &input) {
     if (!isValidFlightID(f.flightID) || !isValidCity(f.origin) ||
         !isValidCity(f.destination) || !isValidDate(f.scheduledate) ||
         !isValidTime(f.time) || !isValidGate(f.gate) ||
-        !isValidStatus(f.status)) {
+        !isValidStatus(f.status) || equalsIgnoreCase(f.origin, f.destination)) {
         return -1; // Validation error
     }
 
@@ -327,7 +356,7 @@ void addFlightInteractive(FlightDatabase &db, const char *filepath) {
         break;
     }
 
-    if (addFlightRecord(db, f) == 1 && saveFlights(db, filepath)) {
+    if (addFlightRecord(db, f) == 1 && persist(db, filepath)) {
         printf(COL_MINTGREEN "\nFlight %s added successfully!\n" COL_RESET, f.flightID);
     } else {
         printf(COL_SOFTRED "\nFailed to add flight.\n" COL_RESET);
@@ -412,7 +441,7 @@ void updateFlightInteractive(FlightDatabase &db, const char *filepath) {
         return;
     }
 
-    if (saveFlights(db, filepath)) {
+    if (persist(db, filepath)) {
         printf(COL_GREEN "Flight %s updated successfully.\n" COL_RESET, id);
     }
 }
@@ -448,7 +477,7 @@ void deleteFlightInteractive(FlightDatabase &db, const char *filepath) {
         return;
     }
 
-    if (deleteFlightRecord(db, id) && saveFlights(db, filepath)) {
+    if (deleteFlightRecord(db, id) && persist(db, filepath)) {
         printf(COL_GREEN "Flight %s deleted successfully.\n" COL_RESET, id);
     }
 }
@@ -496,9 +525,10 @@ void displayFlightsInteractive(const FlightDatabase &db) {
     }
 }
 
-int countConnectingFlights(const FlightDatabase &db, const char *origin,
-                           const char *destination, const char *date) {
-    int foundCount = 0;
+std::vector<std::pair<size_t, size_t> > findConnections(
+    const FlightDatabase &db, const char *origin, const char *destination,
+    const char *date) {
+    std::vector<std::pair<size_t, size_t> > result;
     for (size_t i = 0; i < db.flights.size(); i++) {
         if (!equalsIgnoreCase(db.flights[i].origin, origin) ||
             strcmp(db.flights[i].scheduledate, date) != 0) {
@@ -510,11 +540,16 @@ int countConnectingFlights(const FlightDatabase &db, const char *origin,
             if (equalsIgnoreCase(db.flights[i].destination, db.flights[j].origin) &&
                 equalsIgnoreCase(db.flights[j].destination, destination) &&
                 strcmp(db.flights[j].time, db.flights[i].time) > 0) {
-                foundCount++;
+                result.push_back(std::make_pair(i, j));
             }
         }
     }
-    return foundCount;
+    return result;
+}
+
+int countConnectingFlights(const FlightDatabase &db, const char *origin,
+                           const char *destination, const char *date) {
+    return (int)findConnections(db, origin, destination, date).size();
 }
 
 void searchByRouteInteractive(const FlightDatabase &db) {
@@ -562,30 +597,19 @@ void searchByRouteInteractive(const FlightDatabase &db) {
         return;
     }
 
-    int foundConnect = 0;
-    for (size_t i = 0; i < db.flights.size(); i++) {
-        if (!equalsIgnoreCase(db.flights[i].origin, origin) ||
-            strcmp(db.flights[i].scheduledate, date) != 0) {
-            continue;
-        }
-        for (size_t j = 0; j < db.flights.size(); j++) {
-            if (i == j) continue;
-            if (strcmp(db.flights[j].scheduledate, date) != 0) continue;
-
-            if (equalsIgnoreCase(db.flights[i].destination, db.flights[j].origin) &&
-                equalsIgnoreCase(db.flights[j].destination, dest) &&
-                strcmp(db.flights[j].time, db.flights[i].time) > 0) {
-                printf(COL_GREEN "\nConnection #%d Found:\n" COL_RESET, ++foundConnect);
-                printf(COL_WHITEBOLD "  1st Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
-                       db.flights[i].flightID, db.flights[i].origin, db.flights[i].destination,
-                       db.flights[i].scheduledate, db.flights[i].time,
-                       db.flights[i].gate, db.flights[i].status);
-                printf(COL_WHITEBOLD "  2nd Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
-                       db.flights[j].flightID, db.flights[j].origin, db.flights[j].destination,
-                       db.flights[j].scheduledate, db.flights[j].time,
-                       db.flights[j].gate, db.flights[j].status);
-            }
-        }
+    const std::vector<std::pair<size_t, size_t> > connections =
+        findConnections(db, origin, dest, date);
+    const int foundConnect = (int)connections.size();
+    for (size_t n = 0; n < connections.size(); n++) {
+        const FLIGHT &first = db.flights[connections[n].first];
+        const FLIGHT &second = db.flights[connections[n].second];
+        printf(COL_GREEN "\nConnection #%d Found:\n" COL_RESET, (int)n + 1);
+        printf(COL_WHITEBOLD "  1st Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
+               first.flightID, first.origin, first.destination,
+               first.scheduledate, first.time, first.gate, first.status);
+        printf(COL_WHITEBOLD "  2nd Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
+               second.flightID, second.origin, second.destination,
+               second.scheduledate, second.time, second.gate, second.status);
     }
 
     if (foundConnect == 0) {

@@ -44,6 +44,9 @@ int isValidGate(const char *gate);
 int isValidCity(const char *city);
 int isValidStatus(const char *status);
 
+// Atomically move tmpPath over destPath (destPath is kept if this fails)
+int replaceFile(const char *tmpPath, const char *destPath);
+
 // Data Path Resolution
 void getDataFilePath(const char *filename, char *outPath, size_t outSize);
 

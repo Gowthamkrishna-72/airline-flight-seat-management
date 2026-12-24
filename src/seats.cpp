@@ -2,6 +2,7 @@
 #include "utils.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -100,7 +101,8 @@ int loadSeats(SeatMap &map, const char *flightID, const char *filepath) {
             continue;
         }
 
-        if (strstr(line, "#END") != NULL) {
+        // A new header also ends the section, in case "#END" is missing
+        if (strstr(line, "#END") != NULL || strncmp(line, "#FLIGHT ", 8) == 0) {
             break;
         }
 
@@ -132,6 +134,10 @@ int saveSeats(const SeatMap &map, const char *filepath) {
     snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", filepath);
 
     FILE *f1 = fopen(filepath, "r");
+    if (!f1 && errno != ENOENT) {
+        printf(COL_SOFTRED "ERROR: Cannot read the seat file, so it will not be overwritten.\n" COL_RESET);
+        return 0;
+    }
     FILE *f2 = fopen(tmpPath, "w");
     if (!f2) {
         if (f1) fclose(f1);
@@ -141,6 +147,8 @@ int saveSeats(const SeatMap &map, const char *filepath) {
 
     char line[256];
     int skip = 0;
+    int needNewline = 0;
+    int readError = 0;
 
     if (f1) {
         while (fgets(line, sizeof(line), f1)) {
@@ -152,13 +160,24 @@ int saveSeats(const SeatMap &map, const char *filepath) {
                 skip = 0;
                 continue;
             }
+            // Another flight's header ends a section that is missing "#END"
+            if (skip && strncmp(line, "#FLIGHT ", 8) == 0 &&
+                !isFlightHeaderLine(line, map.flightID)) {
+                skip = 0;
+            }
             if (!skip) {
                 fputs(line, f2);
+                size_t n = strlen(line);
+                needNewline = n > 0 && line[n - 1] != '\n';
             }
         }
+        readError = ferror(f1);
         fclose(f1);
     }
 
+    if (needNewline) {
+        fputc('\n', f2);
+    }
     fprintf(f2, "#FLIGHT %s\n", map.flightID);
     for (int r = 0; r < TOTAL_ROWS; r++) {
         fprintf(f2, "%c ", 'A' + r);
@@ -170,14 +189,14 @@ int saveSeats(const SeatMap &map, const char *filepath) {
     }
     fprintf(f2, "#END\n");
 
-    if (ferror(f2) || fclose(f2) != 0) {
+    int writeFailed = ferror(f2);
+    if (fclose(f2) != 0 || writeFailed || readError) {
         remove(tmpPath);
         printf(COL_SOFTRED "ERROR: Failed to save seat layout.\n" COL_RESET);
         return 0;
     }
 
-    remove(filepath);
-    if (rename(tmpPath, filepath) != 0) {
+    if (!replaceFile(tmpPath, filepath)) {
         printf(COL_SOFTRED "ERROR: Could not finalize seat layout file.\n" COL_RESET);
         return 0;
     }
