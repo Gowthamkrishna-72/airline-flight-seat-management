@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 typedef struct {
@@ -29,6 +30,10 @@ int saveFlights(const FlightDatabase &db, const char *filepath);
 int findFlightIndex(const FlightDatabase &db, const char *flightID);
 int addFlightRecord(FlightDatabase &db, const FLIGHT &f);
 int deleteFlightRecord(FlightDatabase &db, const char *flightID);
+// Same-day one-stop connections as (first leg, second leg) indexes
+std::vector<std::pair<size_t, size_t> > findConnections(
+    const FlightDatabase &db, const char *origin, const char *destination,
+    const char *date);
 int countConnectingFlights(const FlightDatabase &db, const char *origin,
                            const char *destination, const char *date);
 

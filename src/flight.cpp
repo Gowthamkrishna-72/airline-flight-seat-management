@@ -207,7 +207,7 @@ int addFlightRecord(FlightDatabase &db, const FLIGHT &input) {
     if (!isValidFlightID(f.flightID) || !isValidCity(f.origin) ||
         !isValidCity(f.destination) || !isValidDate(f.scheduledate) ||
         !isValidTime(f.time) || !isValidGate(f.gate) ||
-        !isValidStatus(f.status)) {
+        !isValidStatus(f.status) || equalsIgnoreCase(f.origin, f.destination)) {
         return -1; // Validation error
     }
 
@@ -525,9 +525,10 @@ void displayFlightsInteractive(const FlightDatabase &db) {
     }
 }
 
-int countConnectingFlights(const FlightDatabase &db, const char *origin,
-                           const char *destination, const char *date) {
-    int foundCount = 0;
+std::vector<std::pair<size_t, size_t> > findConnections(
+    const FlightDatabase &db, const char *origin, const char *destination,
+    const char *date) {
+    std::vector<std::pair<size_t, size_t> > result;
     for (size_t i = 0; i < db.flights.size(); i++) {
         if (!equalsIgnoreCase(db.flights[i].origin, origin) ||
             strcmp(db.flights[i].scheduledate, date) != 0) {
@@ -539,11 +540,16 @@ int countConnectingFlights(const FlightDatabase &db, const char *origin,
             if (equalsIgnoreCase(db.flights[i].destination, db.flights[j].origin) &&
                 equalsIgnoreCase(db.flights[j].destination, destination) &&
                 strcmp(db.flights[j].time, db.flights[i].time) > 0) {
-                foundCount++;
+                result.push_back(std::make_pair(i, j));
             }
         }
     }
-    return foundCount;
+    return result;
+}
+
+int countConnectingFlights(const FlightDatabase &db, const char *origin,
+                           const char *destination, const char *date) {
+    return (int)findConnections(db, origin, destination, date).size();
 }
 
 void searchByRouteInteractive(const FlightDatabase &db) {
@@ -591,30 +597,19 @@ void searchByRouteInteractive(const FlightDatabase &db) {
         return;
     }
 
-    int foundConnect = 0;
-    for (size_t i = 0; i < db.flights.size(); i++) {
-        if (!equalsIgnoreCase(db.flights[i].origin, origin) ||
-            strcmp(db.flights[i].scheduledate, date) != 0) {
-            continue;
-        }
-        for (size_t j = 0; j < db.flights.size(); j++) {
-            if (i == j) continue;
-            if (strcmp(db.flights[j].scheduledate, date) != 0) continue;
-
-            if (equalsIgnoreCase(db.flights[i].destination, db.flights[j].origin) &&
-                equalsIgnoreCase(db.flights[j].destination, dest) &&
-                strcmp(db.flights[j].time, db.flights[i].time) > 0) {
-                printf(COL_GREEN "\nConnection #%d Found:\n" COL_RESET, ++foundConnect);
-                printf(COL_WHITEBOLD "  1st Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
-                       db.flights[i].flightID, db.flights[i].origin, db.flights[i].destination,
-                       db.flights[i].scheduledate, db.flights[i].time,
-                       db.flights[i].gate, db.flights[i].status);
-                printf(COL_WHITEBOLD "  2nd Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
-                       db.flights[j].flightID, db.flights[j].origin, db.flights[j].destination,
-                       db.flights[j].scheduledate, db.flights[j].time,
-                       db.flights[j].gate, db.flights[j].status);
-            }
-        }
+    const std::vector<std::pair<size_t, size_t> > connections =
+        findConnections(db, origin, dest, date);
+    const int foundConnect = (int)connections.size();
+    for (size_t n = 0; n < connections.size(); n++) {
+        const FLIGHT &first = db.flights[connections[n].first];
+        const FLIGHT &second = db.flights[connections[n].second];
+        printf(COL_GREEN "\nConnection #%d Found:\n" COL_RESET, (int)n + 1);
+        printf(COL_WHITEBOLD "  1st Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
+               first.flightID, first.origin, first.destination,
+               first.scheduledate, first.time, first.gate, first.status);
+        printf(COL_WHITEBOLD "  2nd Flight: %s | %s -> %s | %s %s | Gate %s | %s\n" COL_RESET,
+               second.flightID, second.origin, second.destination,
+               second.scheduledate, second.time, second.gate, second.status);
     }
 
     if (foundConnect == 0) {

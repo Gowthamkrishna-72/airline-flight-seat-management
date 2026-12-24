@@ -1,6 +1,8 @@
 #include "utils.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,8 +83,9 @@ int readInt(const char *prompt, int *outValue) {
             continue;
         }
         char *endptr = NULL;
+        errno = 0;
         long val = strtol(line, &endptr, 10);
-        if (*endptr != '\0') {
+        if (*endptr != '\0' || errno == ERANGE || val < INT_MIN || val > INT_MAX) {
             printf(COL_RED "Invalid input. Please enter a valid integer.\n" COL_RESET);
             continue;
         }
@@ -93,27 +96,36 @@ int readInt(const char *prompt, int *outValue) {
 
 int readValidatedString(const char *prompt, char *buf, size_t size,
                         int allowSpaces, int allowComma) {
+    char line[512];
     while (1) {
         if (prompt) {
             printf("%s", prompt);
             fflush(stdout);
         }
-        if (!readLine(buf, size)) {
+        if (!readLine(line, sizeof(line))) {
+            buf[0] = '\0';
             return 0; // EOF
         }
-        trimWhitespace(buf);
-        if (buf[0] == '\0') {
+        trimWhitespace(line);
+        if (line[0] == '\0') {
             printf(COL_RED "Input cannot be empty. Please try again.\n" COL_RESET);
             continue;
         }
-        if (!allowSpaces && strchr(buf, ' ') != NULL) {
+        if (!allowSpaces && strchr(line, ' ') != NULL) {
             printf(COL_RED "Spaces are not allowed in this field.\n" COL_RESET);
             continue;
         }
-        if (!allowComma && strchr(buf, ',') != NULL) {
+        if (!allowComma && strchr(line, ',') != NULL) {
             printf(COL_RED "Commas (,) are not allowed in this field.\n" COL_RESET);
             continue;
         }
+        // Reject, rather than silently cut off, input that does not fit
+        if (strlen(line) >= size) {
+            printf(COL_RED "Input is too long (maximum %lu characters).\n" COL_RESET,
+                   (unsigned long)(size - 1));
+            continue;
+        }
+        memcpy(buf, line, strlen(line) + 1);
         return 1;
     }
 }

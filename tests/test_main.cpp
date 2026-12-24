@@ -224,6 +224,29 @@ static void testDamagedSeatFile() {
     remove(path);
 }
 
+// Feeds text to stdin; call last, because it replaces stdin
+static void testConsoleInputLimits() {
+    const char *path = "test_input_tmp.txt";
+    writeText(path, "4294967299\n7\nABCDEFGHIJKLM\nAI1\n");
+    ASSERT_TRUE(freopen(path, "r", stdin) != NULL);
+
+    int value = 0;
+    ASSERT_TRUE(readInt(NULL, &value));
+    ASSERT_EQ(value, 7); // the out-of-range number is rejected
+
+    char id[10];
+    ASSERT_TRUE(readValidatedString(NULL, id, sizeof(id), 0, 0));
+    ASSERT_STREQ(id, "AI1"); // the over-long ID is rejected, not truncated
+    ASSERT_TRUE(!readValidatedString(NULL, id, sizeof(id), 0, 0));
+    remove(path);
+}
+
+static void testSameCityRejected() {
+    FlightDatabase db;
+    FLIGHT f = {"AI1", "Goa", "goa", "2026-08-10", "09:00", "A1", "On Time"};
+    ASSERT_EQ(addFlightRecord(db, f), -1);
+}
+
 int main() {
     testValidation();
     testStringAndPathUtils();
@@ -232,6 +255,8 @@ int main() {
     testExistingProjectDataReadOnly();
     testBadLinesSurviveSave();
     testDamagedSeatFile();
+    testSameCityRejected();
+    testConsoleInputLimits();
 
     printf("========================================\n");
     printf("Tests passed: %d / %d\n", g_testsPassed, g_testsRun);
