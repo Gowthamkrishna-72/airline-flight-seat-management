@@ -16,13 +16,13 @@ typedef struct {
     char status[40];
 } FLIGHT;
 
-typedef struct {
+struct FlightDatabase {
     std::vector<FLIGHT> flights;
     // Lines that could not be parsed; written back unchanged on save
     std::vector<std::string> rejectedLines;
     bool readFailed = false; // file exists but was not fully read: never overwrite it
     bool unsaved = false;    // the last save attempt failed
-} FlightDatabase;
+};
 
 // Core Persistence & Query Operations (testable without stdin)
 int loadFlights(FlightDatabase &db, const char *filepath);
